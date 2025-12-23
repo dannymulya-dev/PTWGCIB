@@ -1,0 +1,521 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SafePass - Sistem Manajemen PTW Digital</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background-color: #f8fafc; margin: 0; padding: 0; }
+    #root { min-height: 100vh; }
+    .loading-screen { display: flex; justify-content: center; align-items: center; height: 100vh; font-weight: bold; color: #3b82f6; }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f1f1; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    
+    .fade-in { animation: fadeIn 0.3s ease-out; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    
+    .status-tab-active { border-bottom: 4px solid #2563eb; color: #1e40af; }
+    
+    input:focus, textarea:focus, select:focus {
+      border-color: #3b82f6 !important;
+      box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1);
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div class="loading-screen">Menyiapkan Sistem SafePass...</div>
+  </div>
+
+  <script type="module">
+    import React, { useState, useEffect } from 'https://esm.sh/react@18.2.0';
+    import ReactDOM from 'https://esm.sh/react-dom@18.2.0/client';
+    import { GoogleGenAI, Type } from "https://esm.sh/@google/genai@1.3.0";
+    import { 
+      LayoutDashboard, Files, ShieldAlert, QrCode, X, Wand2, ShieldCheck, 
+      Loader2, LogOut, ChevronRight, Building2, AlertTriangle, Info, CheckCircle2, Smartphone, Key, UserPlus, Clock, Ban, Calendar
+    } from 'https://esm.sh/lucide-react@0.344.0';
+
+    if (typeof window.process === 'undefined') {
+      window.process = { env: { API_KEY: '' } };
+    }
+
+    const ADMIN_REG_CODE = "270518";
+    const Status = { PENDING: 'Menunggu', APPROVED: 'Disetujui', REJECTED: 'Ditolak' };
+
+    const App = () => {
+      const [role, setRole] = useState('NONE'); 
+      const [view, setView] = useState('DASH'); 
+      const [activeTab, setActiveTab] = useState(Status.PENDING);
+      const [auth, setAuth] = useState({ user: '', pass: '', code: '' });
+      const [permits, setPermits] = useState([]);
+      const [admins, setAdmins] = useState([]);
+      const [loading, setLoading] = useState(false);
+      const [aiRes, setAiRes] = useState(null);
+      const [selected, setSelected] = useState(null);
+      const [lastSubmitted, setLastSubmitted] = useState(null);
+      
+      const initialForm = { 
+        contractor: '', 
+        location: '', 
+        desc: '', 
+        type: 'Izin Kerja Umum',
+        otherType: '',
+        startDate: '',
+        endDate: ''
+      };
+      const [visitorForm, setVisitorForm] = useState(initialForm);
+
+      useEffect(() => {
+        const savedPermits = localStorage.getItem('ptw_v2_data');
+        if (savedPermits) setPermits(JSON.parse(savedPermits));
+        
+        const savedAdmins = localStorage.getItem('ptw_v2_admins');
+        if (savedAdmins) {
+          setAdmins(JSON.parse(savedAdmins));
+        } else {
+          const initialAdmins = [{ user: 'admin', pass: 'admin123' }];
+          setAdmins(initialAdmins);
+          localStorage.setItem('ptw_v2_admins', JSON.stringify(initialAdmins));
+        }
+      }, []);
+
+      const savePermits = (data) => {
+        setPermits(data);
+        localStorage.setItem('ptw_v2_data', JSON.stringify(data));
+      };
+
+      const handleSignup = () => {
+        if (!auth.user || !auth.pass || !auth.code) return alert("Gagal: Lengkapi semua kolom!");
+        if (auth.code !== ADMIN_REG_CODE) return alert("Gagal: Kode Security salah!");
+        
+        const existing = admins.find(a => a.user === auth.user);
+        if (existing) return alert("Gagal: Username sudah terdaftar!");
+
+        const newAdmins = [...admins, { user: auth.user, pass: auth.pass }];
+        setAdmins(newAdmins);
+        localStorage.setItem('ptw_v2_admins', JSON.stringify(newAdmins));
+        
+        alert("Pendaftaran Berhasil! Akun " + auth.user + " telah dibuat.");
+        setRole('NONE');
+        setAuth({ user: '', pass: '', code: '' });
+      };
+
+      const handleLogin = () => {
+        if (!auth.user || !auth.pass) return alert("Gagal: Masukkan kredensial!");
+        
+        const user = admins.find(a => a.user === auth.user);
+        if (!user) return alert("Gagal: Username tidak ditemukan!");
+        if (user.pass !== auth.pass) return alert("Gagal: Password salah!");
+
+        setRole('ADMIN');
+        setAuth({ user: '', pass: '', code: '' });
+      };
+
+      const handleLogout = () => {
+        setRole('NONE');
+        setAuth({ user: '', pass: '', code: '' });
+        setSelected(null);
+        setView('DASH');
+      };
+
+      const handleAIAnalysis = async () => {
+        if (!visitorForm.desc || !visitorForm.contractor || !visitorForm.location) {
+          return alert("Lengkapi data perusahaan, lokasi, dan deskripsi pekerjaan terlebih dahulu!");
+        }
+        setLoading(true);
+        try {
+          const ai = new GoogleGenAI({ apiKey: window.process.env.API_KEY });
+          const workType = visitorForm.type === 'Opsi Lainnya' ? visitorForm.otherType : visitorForm.type;
+          const prompt = `HSE Risk Analysis for: ${workType}. Location: ${visitorForm.location}. Description: ${visitorForm.desc}. Respond JSON with riskLevel (High/Medium/Low), ppe (array), mitigasi (string).`;
+          
+          const res = await ai.models.generateContent({
+            model: 'gemini-3-flash-preview',
+            contents: prompt,
+            config: { 
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  riskLevel: { type: Type.STRING },
+                  ppe: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  mitigasi: { type: Type.STRING }
+                },
+                required: ["riskLevel", "ppe", "mitigasi"]
+              }
+            }
+          });
+          setAiRes(JSON.parse(res.text || '{}'));
+        } catch (e) {
+          setAiRes({ riskLevel: 'Sedang', ppe: ['Helm', 'Sepatu Safety'], mitigasi: 'Lakukan pembersihan area kerja sebelum memulai.' });
+        }
+        setLoading(false);
+      };
+
+      const submitPermit = (e) => {
+        e.preventDefault();
+        const ptwNumber = `PTW-${Math.floor(1000 + Math.random() * 9000)}`;
+        const finalType = visitorForm.type === 'Opsi Lainnya' ? visitorForm.otherType : visitorForm.type;
+        
+        const newPermit = {
+          id: Date.now(),
+          number: ptwNumber,
+          ...visitorForm,
+          type: finalType,
+          ai: aiRes || { riskLevel: 'N/A', mitigasi: 'Review manual diperlukan' },
+          status: Status.PENDING,
+          date: new Date().toLocaleString('id-ID')
+        };
+        savePermits([newPermit, ...permits]);
+        setLastSubmitted(newPermit);
+        setRole('SUBMIT_SUCCESS');
+      };
+
+      const stats = {
+        pending: permits.filter(p => p.status === Status.PENDING).length,
+        approved: permits.filter(p => p.status === Status.APPROVED).length,
+        rejected: permits.filter(p => p.status === Status.REJECTED).length
+      };
+
+      // Portal Login / Signup
+      if (role === 'NONE' || role === 'SIGNUP') {
+        return React.createElement('div', { className: "min-h-screen bg-slate-900 flex items-center justify-center p-6" },
+          React.createElement('div', { className: "bg-white max-w-md w-full rounded-[2.5rem] p-10 shadow-2xl fade-in" },
+            React.createElement('div', { className: "flex items-center gap-2 text-blue-600 font-black mb-8 text-xl" }, 
+              React.createElement(ShieldAlert, { className: "w-6 h-6" }), "SAFEPASS"
+            ),
+            React.createElement('h2', { className: "text-2xl font-black mb-6 text-slate-800" }, role === 'SIGNUP' ? 'Registrasi Admin' : 'Portal Log In'),
+            React.createElement('div', { className: "space-y-4" },
+              React.createElement('input', { 
+                className: "w-full p-4 bg-slate-50 border rounded-2xl outline-none transition", 
+                placeholder: "Username", value: auth.user, onChange: e => setAuth({ ...auth, user: e.target.value }) 
+              }),
+              React.createElement('input', { 
+                type: "password", className: "w-full p-4 bg-slate-50 border rounded-2xl outline-none transition", 
+                placeholder: "Password", value: auth.pass, onChange: e => setAuth({ ...auth, pass: e.target.value }) 
+              }),
+              role === 'SIGNUP' && React.createElement('input', { 
+                className: "w-full p-4 bg-amber-50 border border-amber-200 rounded-2xl font-bold text-amber-900", 
+                placeholder: "Security Code", value: auth.code, onChange: e => setAuth({ ...auth, code: e.target.value }) 
+              }),
+              React.createElement('button', { 
+                onClick: role === 'SIGNUP' ? handleSignup : handleLogin,
+                className: "w-full bg-blue-600 text-white py-4 rounded-2xl font-black shadow-lg hover:bg-blue-700 transition"
+              }, role === 'SIGNUP' ? "Daftar Akun Baru" : "Masuk Ke Sistem"),
+              React.createElement('div', { className: "flex justify-between items-center pt-4" },
+                React.createElement('button', { 
+                  onClick: () => { setAuth({user:'',pass:'',code:''}); setRole(role==='SIGNUP'?'NONE':'SIGNUP'); },
+                  className: "text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-blue-600 transition"
+                }, role === 'SIGNUP' ? 'Sudah punya akun? Login' : 'Buat Admin Baru'),
+                React.createElement('button', { 
+                  onClick: () => { setRole('VISITOR'); setVisitorForm(initialForm); setAiRes(null); },
+                  className: "bg-emerald-50 text-emerald-700 px-4 py-2 rounded-xl text-[10px] font-black border border-emerald-100 flex items-center gap-2 hover:bg-emerald-100 transition"
+                }, React.createElement(Smartphone, { className: "w-3 h-3" }), "Kontraktor")
+              )
+            )
+          )
+        );
+      }
+
+      // Success Submission View
+      if (role === 'SUBMIT_SUCCESS') {
+        return React.createElement('div', { className: "min-h-screen bg-slate-50 flex items-center justify-center p-6" },
+          React.createElement('div', { className: "bg-white max-w-md w-full rounded-[3rem] p-10 shadow-xl text-center fade-in" },
+            React.createElement('div', { className: "w-20 h-20 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner" }, React.createElement(CheckCircle2, { className: "w-10 h-10" })),
+            React.createElement('h2', { className: "text-2xl font-black mb-2 text-slate-800" }, "Pengajuan Berhasil"),
+            React.createElement('p', { className: "text-slate-400 text-sm mb-8 leading-relaxed" }, "Data Izin Kerja Anda telah disimpan. Harap simpan nomor dokumen berikut untuk keperluan audit."),
+            React.createElement('div', { className: "bg-slate-50 p-6 rounded-3xl border-2 border-dashed border-slate-200 mb-8" },
+              React.createElement('p', { className: "text-[10px] font-black text-slate-400 uppercase mb-1" }, "Nomor Dokumen PTW"),
+              React.createElement('p', { className: "text-3xl font-black text-blue-600 tracking-wider" }, lastSubmitted?.number)
+            ),
+            React.createElement('button', { 
+              onClick: () => setRole('NONE'),
+              className: "w-full bg-slate-900 text-white py-5 rounded-3xl font-black shadow-lg hover:bg-slate-800 transition transform hover:scale-[1.02]"
+            }, "Kembali ke Menu Utama")
+          )
+        );
+      }
+
+      // Visitor / Contractor View
+      if (role === 'VISITOR') {
+        return React.createElement('div', { className: "min-h-screen bg-slate-100 p-6 flex items-center justify-center" },
+          React.createElement('div', { className: "max-w-2xl w-full bg-white rounded-[3rem] shadow-2xl overflow-hidden fade-in flex flex-col max-h-[90vh]" },
+            React.createElement('div', { className: "bg-slate-900 p-8 text-white flex justify-between items-center shrink-0" },
+              React.createElement('div', null,
+                React.createElement('h2', { className: "font-black text-xl" }, "FORM PENGAJUAN IZIN"),
+                React.createElement('p', { className: "text-[10px] opacity-40 font-bold uppercase tracking-widest" }, "PTW Digital Submission")
+              ),
+              React.createElement('button', { onClick: () => setRole('NONE'), className: "p-2 hover:bg-white/10 rounded-full transition" }, React.createElement(X))
+            ),
+            React.createElement('form', { className: "p-10 space-y-6 overflow-y-auto", onSubmit: submitPermit },
+              // Row 1: Contractor & Location
+              React.createElement('div', { className: "grid grid-cols-1 md:grid-cols-2 gap-6" },
+                React.createElement('div', { className: "space-y-2" },
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1 flex items-center gap-1" }, React.createElement(Building2, { className: "w-3 h-3" }), "Nama Perusahaan"),
+                  React.createElement('input', { 
+                    className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none transition font-medium", 
+                    required: true, placeholder: "Contoh: PT. Sumber Makmur", 
+                    value: visitorForm.contractor, 
+                    onChange: e => setVisitorForm({ ...visitorForm, contractor: e.target.value }) 
+                  })
+                ),
+                React.createElement('div', { className: "space-y-2" },
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1 flex items-center gap-1" }, React.createElement(QrCode, { className: "w-3 h-3" }), "Lokasi Pengerjaan"),
+                  React.createElement('input', { 
+                    className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none transition font-medium", 
+                    required: true, placeholder: "Contoh: Workshop A, Lantai 2", 
+                    value: visitorForm.location, 
+                    onChange: e => setVisitorForm({ ...visitorForm, location: e.target.value }) 
+                  })
+                )
+              ),
+
+              // Row 2: Type
+              React.createElement('div', { className: "space-y-2" },
+                React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1" }, "Tipe Izin Kerja"),
+                React.createElement('select', { 
+                  className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none cursor-pointer font-medium", 
+                  value: visitorForm.type, 
+                  onChange: e => setVisitorForm({ ...visitorForm, type: e.target.value }) 
+                }, 
+                  ['Izin Kerja Umum', 'Pekerjaan Panas', 'Pekerjaan Ketinggian', 'Pekerjaan Listrik', 'Ruang Terbatas', 'Galian', 'Opsi Lainnya'].map(opt => React.createElement('option', { key: opt }, opt))
+                ),
+                visitorForm.type === 'Opsi Lainnya' && React.createElement('input', { 
+                  className: "w-full mt-2 border-2 border-blue-100 bg-blue-50/20 p-4 rounded-2xl outline-none transition font-medium fade-in", 
+                  placeholder: "Sebutkan jenis pekerjaan lainnya...", 
+                  required: true,
+                  value: visitorForm.otherType,
+                  onChange: e => setVisitorForm({ ...visitorForm, otherType: e.target.value })
+                })
+              ),
+
+              // Row 3: Dates
+              React.createElement('div', { className: "grid grid-cols-1 md:grid-cols-2 gap-6" },
+                React.createElement('div', { className: "space-y-2" },
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1 flex items-center gap-1" }, React.createElement(Calendar, { className: "w-3 h-3" }), "Tgl Mulai"),
+                  React.createElement('input', { 
+                    type: "date",
+                    className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none transition font-medium", 
+                    required: true,
+                    value: visitorForm.startDate, 
+                    onChange: e => setVisitorForm({ ...visitorForm, startDate: e.target.value }) 
+                  })
+                ),
+                React.createElement('div', { className: "space-y-2" },
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1 flex items-center gap-1" }, React.createElement(Calendar, { className: "w-3 h-3" }), "Tgl Selesai"),
+                  React.createElement('input', { 
+                    type: "date",
+                    className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none transition font-medium", 
+                    required: true,
+                    value: visitorForm.endDate, 
+                    onChange: e => setVisitorForm({ ...visitorForm, endDate: e.target.value }) 
+                  })
+                )
+              ),
+
+              // Row 4: Desc
+              React.createElement('div', { className: "space-y-2" },
+                React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase ml-1" }, "Deskripsi Rencana Kerja"),
+                React.createElement('textarea', { 
+                  className: "w-full border-2 border-slate-50 bg-slate-50/50 p-4 rounded-2xl outline-none transition font-medium", 
+                  rows: 3, required: true, placeholder: "Jelaskan langkah-langkah kerja secara mendalam...", 
+                  value: visitorForm.desc, 
+                  onChange: e => setVisitorForm({ ...visitorForm, desc: e.target.value }) 
+                })
+              ),
+
+              // AI Button
+              React.createElement('button', { 
+                type: "button", 
+                onClick: handleAIAnalysis, 
+                className: "w-full py-4 bg-blue-50 text-blue-600 rounded-2xl font-black border border-blue-100 flex items-center justify-center gap-3 hover:bg-blue-100 transition shadow-sm"
+              }, 
+                loading ? React.createElement(Loader2, { className: "animate-spin w-5 h-5" }) : React.createElement(Wand2, { className: "w-5 h-5" }), "ANALISIS KEAMANAN (AI)"
+              ),
+
+              // AI Result
+              aiRes && React.createElement('div', { className: "p-6 bg-blue-900 text-white rounded-[2rem] space-y-3 fade-in shadow-xl" },
+                React.createElement('div', { className: "flex justify-between items-center" },
+                  React.createElement('p', { className: "text-[10px] font-black uppercase tracking-widest opacity-60" }, "Hasil Analisis AI"),
+                  React.createElement('span', { className: `px-3 py-1 rounded-lg text-[10px] font-black uppercase ${aiRes.riskLevel === 'High' || aiRes.riskLevel === 'Tinggi' ? 'bg-rose-500' : 'bg-emerald-500'}` }, aiRes.riskLevel)
+                ),
+                React.createElement('div', null,
+                  React.createElement('p', { className: "text-[10px] font-black uppercase opacity-60 mb-1" }, "Saran Mitigasi"),
+                  React.createElement('p', { className: "text-xs font-medium leading-relaxed" }, aiRes.mitigasi)
+                ),
+                React.createElement('div', null,
+                  React.createElement('p', { className: "text-[10px] font-black uppercase opacity-60 mb-2" }, "APD Wajib"),
+                  React.createElement('div', { className: "flex flex-wrap gap-2" }, 
+                    aiRes.ppe.map(p => React.createElement('span', { key: p, className: "bg-white/10 px-3 py-1 rounded-full text-[10px] font-bold" }, p))
+                  )
+                )
+              ),
+
+              // Submit
+              React.createElement('button', { 
+                type: "submit", 
+                disabled: !aiRes, 
+                className: `w-full py-5 rounded-[2rem] font-black text-white text-lg transition shadow-2xl ${aiRes ? 'bg-slate-900 hover:bg-slate-800' : 'bg-slate-200 cursor-not-allowed text-slate-400'}`
+              }, "KIRIM PENGAJUAN IZIN")
+            )
+          )
+        );
+      }
+
+      // Admin View
+      return React.createElement('div', { className: "flex h-screen bg-slate-50" },
+        // Sidebar
+        React.createElement('aside', { className: "w-64 bg-white border-r p-8 flex flex-col shrink-0" },
+          React.createElement('div', { className: "font-black text-blue-600 mb-12 flex items-center gap-2 text-xl" }, React.createElement(ShieldAlert, { className: "w-6 h-6" }), "SAFEPASS"),
+          React.createElement('nav', { className: "flex-1 space-y-2" },
+            React.createElement('button', { onClick: () => setView('DASH'), className: `w-full flex items-center gap-3 p-4 rounded-2xl font-bold text-sm transition-all ${view==='DASH'?'bg-blue-50 text-blue-600 shadow-sm':'text-slate-400 hover:bg-slate-50'}` }, React.createElement(LayoutDashboard, { className: "w-4 h-4" }), "Dashboard"),
+            React.createElement('button', { onClick: () => setView('HISTORY'), className: `w-full flex items-center gap-3 p-4 rounded-2xl font-bold text-sm transition-all ${view==='HISTORY'?'bg-blue-50 text-blue-600 shadow-sm':'text-slate-400 hover:bg-slate-50'}` }, React.createElement(Files, { className: "w-4 h-4" }), "Database PTW")
+          ),
+          React.createElement('button', { onClick: handleLogout, className: "flex items-center gap-3 p-4 text-rose-500 font-bold text-sm hover:bg-rose-50 rounded-2xl transition mt-auto" }, React.createElement(LogOut, { className: "w-4 h-4" }), "Logout Admin")
+        ),
+        
+        // Main Content
+        React.createElement('main', { className: "flex-1 p-10 overflow-y-auto" },
+          React.createElement('div', { className: "flex justify-between items-end mb-10" },
+            React.createElement('div', null,
+              React.createElement('h1', { className: "text-3xl font-black uppercase tracking-tight text-slate-800" }, "HSE Management"),
+              React.createElement('p', { className: "text-slate-400 text-xs font-bold uppercase tracking-widest mt-1" }, "Digital Permit To Work Control")
+            ),
+            React.createElement('div', { className: "flex items-center gap-3 bg-white p-3 rounded-2xl border shadow-sm" },
+              React.createElement('div', { className: "w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center text-blue-600 font-black" }, "H"),
+              React.createElement('div', null,
+                React.createElement('p', { className: "text-[10px] font-black text-slate-400 uppercase" }, "HSE Officer"),
+                React.createElement('p', { className: "text-xs font-bold" }, "Logged In")
+              )
+            )
+          ),
+          
+          // Stats
+          React.createElement('div', { className: "grid grid-cols-3 gap-6 mb-10" },
+            [{ label: 'Menunggu', count: stats.pending, icon: Clock, color: 'text-amber-600', bg: 'bg-amber-100' },
+             { label: 'Disetujui', count: stats.approved, icon: ShieldCheck, color: 'text-emerald-600', bg: 'bg-emerald-100' },
+             { label: 'Ditolak', count: stats.rejected, icon: Ban, color: 'text-rose-600', bg: 'bg-rose-100' }].map(s => (
+              React.createElement('div', { key: s.label, className: "bg-white p-8 rounded-[2.5rem] shadow-sm border border-slate-100 flex items-center gap-6" },
+                React.createElement('div', { className: `w-14 h-14 ${s.bg} ${s.color} rounded-2xl flex items-center justify-center shadow-inner` }, React.createElement(s.icon, { className: "w-7 h-7" })),
+                React.createElement('div', null, 
+                  React.createElement('p', { className: "text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1" }, s.label), 
+                  React.createElement('p', { className: "text-3xl font-black text-slate-800" }, s.count || 0)
+                )
+              )
+            ))
+          ),
+
+          // Content Tabs
+          React.createElement('div', { className: "bg-white rounded-[3rem] border border-slate-100 overflow-hidden shadow-sm min-h-[450px]" },
+            React.createElement('div', { className: "flex border-b px-4" },
+              [Status.PENDING, Status.APPROVED, Status.REJECTED].map(st => (
+                React.createElement('button', { 
+                  key: st, 
+                  onClick: () => setActiveTab(st),
+                  className: `px-8 py-6 text-xs font-black uppercase tracking-widest transition-all relative ${activeTab === st ? 'text-blue-600' : 'text-slate-300 hover:text-slate-500'}`
+                }, 
+                  st + " (" + (permits.filter(p => p.status === st).length || 0) + ")",
+                  activeTab === st && React.createElement('div', { className: "absolute bottom-0 left-0 right-0 h-1 bg-blue-600 rounded-t-full" })
+                )
+              ))
+            ),
+            React.createElement('div', { className: "p-10" },
+              permits.filter(p => p.status === activeTab).length === 0 ? 
+                React.createElement('div', { className: "flex flex-col items-center justify-center py-24 text-slate-300 gap-4" },
+                  React.createElement(Files, { className: "w-16 h-16 opacity-20" }),
+                  React.createElement('p', { className: "font-black uppercase text-[10px] tracking-[0.2em]" }, "Belum Ada Pengajuan Dokumen")
+                ) :
+                React.createElement('div', { className: "grid grid-cols-1 md:grid-cols-2 gap-6" },
+                  permits.filter(p => p.status === activeTab).map(p => (
+                    React.createElement('div', { 
+                      key: p.id, 
+                      onClick: () => setSelected(p),
+                      className: "p-8 rounded-[2rem] border border-slate-50 bg-slate-50/50 hover:bg-white hover:border-blue-400 cursor-pointer transition-all flex justify-between items-center group shadow-sm hover:shadow-xl hover:-translate-y-1"
+                    },
+                      React.createElement('div', { className: "space-y-1" },
+                        React.createElement('p', { className: "text-[10px] font-black text-blue-600 uppercase tracking-widest" }, p.number),
+                        React.createElement('h4', { className: "font-black text-slate-800 text-lg" }, p.type),
+                        React.createElement('div', { className: "flex items-center gap-3" },
+                           React.createElement('p', { className: "text-[11px] text-slate-400 font-bold uppercase" }, p.contractor),
+                           React.createElement('span', { className: "w-1 h-1 bg-slate-200 rounded-full" }),
+                           React.createElement('p', { className: "text-[11px] text-slate-400 font-bold uppercase" }, p.location)
+                        )
+                      ),
+                      React.createElement('div', { className: "w-12 h-12 bg-white rounded-2xl flex items-center justify-center shadow-sm group-hover:bg-blue-600 group-hover:text-white transition-all" }, 
+                        React.createElement(ChevronRight, { className: "w-5 h-5" })
+                      )
+                    )
+                  ))
+                )
+            )
+          )
+        ),
+
+        // Preview Modal Admin
+        selected && React.createElement('div', { className: "fixed inset-0 bg-slate-900/70 backdrop-blur-md flex items-center justify-center p-6 z-50 fade-in" },
+          React.createElement('div', { className: "bg-white max-w-3xl w-full rounded-[3.5rem] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]" },
+            React.createElement('div', { className: "bg-slate-900 p-10 text-white flex justify-between items-start shrink-0" },
+              React.createElement('div', null,
+                React.createElement('span', { className: "text-[10px] font-black opacity-40 uppercase tracking-[0.4em]" }, selected.number),
+                React.createElement('h3', { className: "text-3xl font-black mt-2 leading-tight" }, selected.type)
+              ),
+              React.createElement('button', { onClick: () => setSelected(null), className: "p-4 bg-white/10 rounded-full hover:bg-white/20 transition shadow-lg" }, React.createElement(X))
+            ),
+            React.createElement('div', { className: "p-12 overflow-y-auto space-y-10 flex-1" },
+              React.createElement('div', { className: "grid grid-cols-2 gap-10" },
+                React.createElement('div', { className: "space-y-1" }, 
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase tracking-widest block" }, "Perusahaan Kontraktor"), 
+                  React.createElement('p', { className: "font-black text-xl text-slate-800" }, selected.contractor)
+                ),
+                React.createElement('div', { className: "space-y-1" }, 
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase tracking-widest block" }, "Lokasi Lapangan"), 
+                  React.createElement('p', { className: "font-black text-xl text-slate-800" }, selected.location)
+                )
+              ),
+              React.createElement('div', { className: "grid grid-cols-2 gap-10" },
+                React.createElement('div', { className: "space-y-1" }, 
+                  React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase tracking-widest block" }, "Periode Pekerjaan"), 
+                  React.createElement('p', { className: "font-bold text-slate-600" }, `${selected.startDate || '-'} s/d ${selected.endDate || '-'}`)
+                )
+              ),
+              React.createElement('div', { className: "space-y-2" }, 
+                React.createElement('label', { className: "text-[10px] font-black text-slate-400 uppercase tracking-widest block" }, "Rencana Langkah Kerja"), 
+                React.createElement('div', { className: "bg-slate-50 p-8 rounded-[2rem] border border-slate-100 text-slate-600 text-sm italic font-medium leading-relaxed shadow-inner" }, `"${selected.desc}"`)
+              ),
+              React.createElement('div', { className: "p-10 bg-blue-50 border border-blue-100 rounded-[2.5rem] space-y-4 shadow-sm" },
+                React.createElement('div', { className: "flex items-center gap-3 text-[10px] font-black text-blue-700 uppercase tracking-widest" }, 
+                  React.createElement(ShieldCheck, { className: "w-5 h-5" }), "Rekomendasi HSE Berbasis AI"
+                ),
+                React.createElement('div', { className: "flex gap-2" },
+                  React.createElement('span', { className: `px-4 py-1.5 rounded-xl text-[10px] font-black uppercase text-white ${selected.ai.riskLevel === 'High' || selected.ai.riskLevel === 'Tinggi' ? 'bg-rose-600' : 'bg-blue-600'}` }, "Resiko: " + selected.ai.riskLevel),
+                  React.createElement('span', { className: "bg-white text-blue-600 px-4 py-1.5 rounded-xl text-[10px] font-black uppercase border border-blue-200 shadow-sm" }, "AI Verified")
+                ),
+                React.createElement('p', { className: "text-sm text-blue-900 leading-relaxed font-bold" }, selected.ai.mitigasi)
+              )
+            ),
+            selected.status === Status.PENDING && React.createElement('div', { className: "p-10 bg-slate-50 border-t flex gap-6 shrink-0" },
+              React.createElement('button', { 
+                onClick: () => { savePermits(permits.map(p => p.id === selected.id ? { ...p, status: Status.APPROVED } : p)); setSelected(null); }, 
+                className: "flex-1 bg-emerald-500 text-white py-6 rounded-3xl font-black shadow-xl hover:bg-emerald-600 transition transform hover:scale-[1.02]" 
+              }, "SETUJUI & TERBITKAN"),
+              React.createElement('button', { 
+                onClick: () => { savePermits(permits.map(p => p.id === selected.id ? { ...p, status: Status.REJECTED } : p)); setSelected(null); }, 
+                className: "flex-1 bg-rose-500 text-white py-6 rounded-3xl font-black shadow-xl hover:bg-rose-600 transition transform hover:scale-[1.02]" 
+              }, "TOLAK PENGAJUAN")
+            )
+          )
+        )
+      );
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(React.createElement(App));
+  </script>
+</body>
+</html>
